@@ -23,3 +23,7 @@ build/
 romfs/*
 !romfs/.gitkeep
 !romfs/icon.png
+
+# Documentation (keep only README.md)
+*.md
+!README.md
