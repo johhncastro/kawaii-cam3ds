@@ -1,0 +1,25 @@
+# Build output
+build/
+*.elf
+*.3dsx
+*.smdh
+*.cia
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# macOS
+.DS_Store
+
+# Temporary files
+*.tmp
+*.bak
+
+# ROMFS (keep directory, ignore content except icon)
+romfs/*
+!romfs/.gitkeep
+!romfs/icon.png
