@@ -203,19 +203,15 @@ static void blitToBottom(const u8 *buf) {
 static const char viewer_html[] =
     "<!DOCTYPE html><html><head>"
     "<meta charset='utf-8'>"
-    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<meta name='viewport' content='width=device-width,initial-scale=1,user-scalable=no'>"
     "<title>Kawaii Cam</title>"
     "<style>"
-    "body{margin:0;background:#111;display:flex;flex-direction:column;"
-    "align-items:center;justify-content:center;min-height:100vh;font-family:sans-serif;color:#fff}"
-    "h1{color:#ff69b4;margin:10px 0;font-size:1.5em}"
-    "img{max-width:95vw;max-height:80vh;border:3px solid #ff69b4;border-radius:8px;"
-    "image-rendering:pixelated}"
-    ".info{color:#888;font-size:0.8em;margin:8px}"
+    "*{margin:0;padding:0;box-sizing:border-box}"
+    "html,body{width:100%;height:100%;overflow:hidden;background:#000}"
+    "#stream{position:absolute;top:0;left:0;width:100%;height:100%;"
+    "object-fit:cover;image-rendering:auto}"
     "</style></head><body>"
-    "<h1>\xF0\x9F\x8E\x80 Kawaii Cam</h1>"
-    "<img id='cam' src='/stream' alt='Camera Stream'>"
-    "<div class='info'>320x240 @ ~10fps | MJPEG over HTTP</div>"
+    "<img id='stream' src='/stream' alt='Kawaii Cam'>"
     "</body></html>";
 
 /* ─── HTTP Response Helpers ─── */
