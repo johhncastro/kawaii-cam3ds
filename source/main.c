@@ -1,11 +1,13 @@
 /**
- * Kawaii Cam - 3DS Camera Streaming App (Optimized for Max FPS)
+ * Kawaii Cam - 3DS Camera Streaming App (Fixed Capture + Raw RGB565)
  * 
  * Uses cam:s service instead of cam:u (camInit) which crashes on some CFW.
  * Streams live camera feed over HTTP as:
  *   /      → HTML page with JS canvas RGB565 decoder + FPS counter
  *   /raw   → Binary RGB565 stream (4-byte length prefix per frame)
  *   /stream → MJPEG/BMP fallback
+ * 
+ * Bottom screen shows local camera preview.
  * 
  * Controls:
  *   B     - Toggle inner/outer camera
@@ -38,6 +40,10 @@ extern Handle camHandle;
 #define SOC_ALIGN       0x1000
 #define SOC_BUFFERSIZE  0x100000   /* 1 MB for SOC service */
 #define MAX_CLIENTS     4          /* max simultaneous viewers */
+
+/* ─── Bottom Screen (for local preview) ─── */
+#define BOT_FB_WIDTH  240
+#define BOT_FB_HEIGHT 320
 
 /* ─── BMP header for MJPEG fallback ─── */
 #define BMP_HDR_SZ      54
@@ -75,7 +81,7 @@ static Result configureCam(void) {
     if (R_FAILED(res)) return res;
     res = CAMU_SetOutputFormat(cam, OUTPUT_RGB_565, CONTEXT_A);
     if (R_FAILED(res)) return res;
-    res = CAMU_SetFrameRate(cam, FRAME_RATE_30);
+    res = CAMU_SetFrameRate(cam, FRAME_RATE_15);
     if (R_FAILED(res)) return res;
     res = CAMU_SetTrimming(PORT_CAM1, false);
     if (R_FAILED(res)) return res;
@@ -87,6 +93,35 @@ static Result configureCam(void) {
     if (R_FAILED(res)) return res;
 
     return 0;
+}
+
+/* ─── Capture a single frame (per-frame Start/Stop pattern) ─── */
+static Result captureFrame(u8 *buf) {
+    Result res;
+
+    res = CAMU_Activate(getCurrentCamSelect());
+    if (R_FAILED(res)) return res;
+
+    svcSleepThread(30000000ULL); /* 30ms sensor warmup */
+
+    res = CAMU_ClearBuffer(PORT_CAM1);
+    if (R_FAILED(res)) goto deactivate;
+
+    res = CAMU_StartCapture(PORT_CAM1);
+    if (R_FAILED(res)) goto deactivate;
+
+    Handle event = 0;
+    res = CAMU_SetReceiving(&event, buf, PORT_CAM1, CAM_BUF_SZ, (s16)CAM_HEIGHT);
+    if (R_FAILED(res)) goto stop;
+
+    res = svcWaitSynchronization(event, 300000000ULL); /* 300ms timeout */
+    svcCloseHandle(event);
+
+stop:
+    CAMU_StopCapture(PORT_CAM1);
+deactivate:
+    CAMU_Activate(SELECT_NONE);
+    return res;
 }
 
 /* ─── Build BMP from RGB565 frame (MJPEG fallback only) ─── */
@@ -132,6 +167,33 @@ static void buildBMP(const u8 *rgb565) {
         }
         for (int p = 0; p < BMP_ROW_PAD; p++) *dst++ = 0;
     }
+}
+
+/* ─── Blit RGB565 to bottom screen (local preview) ─── */
+static void blitToBottom(const u8 *buf) {
+    u8 *fb = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
+    if (!fb) return;
+
+    const u16 *pixels = (const u16 *)buf;
+    for (int y = 0; y < CAM_HEIGHT; y++) {
+        for (int x = 0; x < CAM_WIDTH; x++) {
+            u16 px = pixels[y * CAM_WIDTH + x];
+            u8 r = (px >> 11) & 0x1F; r = (r << 3) | (r >> 2);
+            u8 g = (px >> 5)  & 0x3F; g = (g << 2) | (g >> 4);
+            u8 b =  px        & 0x1F; b = (b << 3) | (b >> 2);
+
+            /* 3DS bottom screen is rotated: column-major, bottom-to-top */
+            int fx = y;
+            int fy = (BOT_FB_WIDTH - 1) - x;
+            if (fy < 0) fy = 0;
+            int off = (fx * BOT_FB_WIDTH + fy) * 3;
+            fb[off + 0] = b;
+            fb[off + 1] = g;
+            fb[off + 2] = r;
+        }
+    }
+    gfxFlushBuffers();
+    gfxSwapBuffers();
 }
 
 /* ─── HTML viewer with canvas-based RGB565 decoder ─── */
@@ -420,6 +482,7 @@ static int countClients(void) {
 /* ─── Main ─── */
 int main(int argc, char **argv) {
     gfxInitDefault();
+    gfxSetDoubleBuffering(GFX_BOTTOM, false);
     consoleInit(GFX_TOP, NULL);
 
     for (int i = 0; i < MAX_CLIENTS; i++) {
@@ -428,7 +491,7 @@ int main(int argc, char **argv) {
     }
 
     printf("=============================\n");
-    printf("  Kawaii Cam  [Max FPS]\n");
+    printf("  Kawaii Cam  [v2 Fixed]\n");
     printf("=============================\n\n");
 
     /* ── Open cam:s ── */
@@ -500,12 +563,14 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    /* Show connection info */
     struct in_addr ip;
     ip.s_addr = gethostid();
     printf("\n\x1b[33m>>> Stream URL: <<<\x1b[0m\n");
     printf("\x1b[32mhttp://%s:%d/\x1b[0m\n\n", inet_ntoa(ip), HTTP_PORT);
 
     printf("Camera: %s\n", usingInnerCam ? "INNER (front)" : "OUTER (back)");
+    printf("Preview: bottom screen\n");
     printf("\n--- Controls ---\n");
     printf("  B     = Switch camera\n");
     printf("  START = Exit\n\n");
@@ -523,16 +588,9 @@ int main(int argc, char **argv) {
     }
     memset(capBuf, 0, CAM_BUF_SZ);
 
-    /* ── Activate camera once, keep it running ── */
-    CAMU_Activate(getCurrentCamSelect());
-    svcSleepThread(30000000ULL); /* 30ms sensor warmup */
-    CAMU_ClearBuffer(PORT_CAM1);
-    CAMU_StartCapture(PORT_CAM1);
-
-    /* ── Main loop: continuous capture + stream ── */
+    /* ── Main loop: per-frame capture + stream ── */
     int frameCount = 0;
     u64 lastStatusTick = svcGetSystemTick();
-    bool camRunning = true;
 
     while (aptMainLoop()) {
         hidScanInput();
@@ -542,74 +600,44 @@ int main(int argc, char **argv) {
 
         /* Toggle camera */
         if (kDown & KEY_B) {
-            /* Stop current capture, switch, restart */
-            CAMU_StopCapture(PORT_CAM1);
-            CAMU_Activate(SELECT_NONE);
-            camRunning = false;
-
             usingInnerCam = !usingInnerCam;
             printf("Switched to: %s\n",
                    usingInnerCam ? "INNER (front)" : "OUTER (back)");
             configureCam();
-
-            CAMU_Activate(getCurrentCamSelect());
-            svcSleepThread(30000000ULL);
-            CAMU_ClearBuffer(PORT_CAM1);
-            CAMU_StartCapture(PORT_CAM1);
-            camRunning = true;
         }
 
         /* Accept new HTTP connections (non-blocking) */
         acceptClients();
 
-        if (!camRunning) continue;
+        /* Capture a frame (per-frame Start/Stop — proven working pattern) */
+        res = captureFrame(capBuf);
+        if (R_SUCCEEDED(res)) {
+            frameCount++;
 
-        /* Capture frame — just re-arm SetReceiving, capture already running */
-        Handle event = 0;
-        res = CAMU_SetReceiving(&event, capBuf, PORT_CAM1, CAM_BUF_SZ, (s16)CAM_HEIGHT);
-        if (R_FAILED(res)) {
-            /* Try restarting capture */
-            CAMU_StopCapture(PORT_CAM1);
-            CAMU_ClearBuffer(PORT_CAM1);
-            CAMU_StartCapture(PORT_CAM1);
-            svcSleepThread(5000000ULL); /* 5ms */
-            continue;
+            /* Local preview on bottom screen */
+            blitToBottom(capBuf);
+
+            /* Stream to connected clients */
+            if (countClients() > 0) {
+                sendRawToClients(capBuf);
+                sendMjpegToClients(capBuf);
+            }
         }
 
-        res = svcWaitSynchronization(event, 500000000ULL); /* 500ms timeout */
-        svcCloseHandle(event);
-
-        if (R_FAILED(res)) {
-            /* Timeout or error — restart capture */
-            CAMU_StopCapture(PORT_CAM1);
-            CAMU_ClearBuffer(PORT_CAM1);
-            CAMU_StartCapture(PORT_CAM1);
-            continue;
-        }
-
-        frameCount++;
-
-        /* Send to clients */
-        if (countClients() > 0) {
-            sendRawToClients(capBuf);
-            sendMjpegToClients(capBuf);
-        }
-
-        /* Status update every ~3 seconds */
+        /* Status update every ~3 seconds (268 MHz tick rate) */
         u64 now = svcGetSystemTick();
         if (now - lastStatusTick > 268000000ULL * 3) {
             printf("\r\x1b[36mFrames: %d | Viewers: %d\x1b[0m   ",
                    frameCount, countClients());
             lastStatusTick = now;
         }
+
+        /* Small yield to not hog CPU */
+        svcSleepThread(1000000ULL); /* 1ms */
     }
 
     /* ── Cleanup ── */
     printf("\nShutting down...\n");
-    if (camRunning) {
-        CAMU_StopCapture(PORT_CAM1);
-        CAMU_Activate(SELECT_NONE);
-    }
 
     for (int i = 0; i < MAX_CLIENTS; i++) {
         if (clientSocks[i] >= 0) close(clientSocks[i]);
