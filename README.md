@@ -59,7 +59,7 @@ citra-gui build/KawaiiCam.3dsx
 
 ```bash
 # Clone/navigate to project
-cd /Users/miku/.openclaw/workspace/KawaiiCam
+cd /Users/miku/workspace/KawaiiCam
 
 # Build the project
 make
